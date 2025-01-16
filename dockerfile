@@ -1,6 +1,6 @@
 FROM    alpine:3.21
 COPY    shttpd /app/shttpd
-RUN     adduser -Du    1000 -h /www   shttpd       && \
+RUN     adduser -Du    1000 -h /conf  shttpd       && \
         chown   -R     shttpd:shttpd  /app         && \
         chmod   -R     544            /app/shttpd  && \
         mkdir   -pm    700            /www         && \

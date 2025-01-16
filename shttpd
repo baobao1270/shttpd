@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # vim: set autoindent smartindent ft=sh ts=4 sts=4 sw=4 et:
 #
-# shttpd: Pure Shell HTTP Server - v2.0.0
+# shttpd: Pure Shell HTTP Server - v2.1.0
 #
 #
 # Copyright (c) 2025 Joseph Chris <joseph%josephcz.xyz>.
@@ -38,9 +38,12 @@
 #   LISTEN_PORT   - Port to listen for incoming connections.
 #   CONTENT_TYPE  - Content-Type for ALL responses.
 #   INDEX_FILE    - Default file to serve when directory is requested.
+#   ENABLE_CGI    - Enable CGI support. Set to "true" to enable CGI support, set to "false" to disable.
 #
 #
 # CHANGELOG
+#   v2.1.0 - 2025-01-16
+#    - Add CGI support. Enable CGI with ENABLE_CGI=true environment and place CGI scripts in /cgi-bin/ directory.
 #   v2.0.0 - 2025-01-15
 #    - Rewritten with socat, use local variables, lint with shellcheck.
 #    - API_KEY is using URL-safe base64 string, instead of uuid.
@@ -69,6 +72,7 @@ main() {
     [[ -z "$CONTENT_TYPE" ]] && CONTENT_TYPE="text/html"
     [[ -z "$INDEX_FILE" ]]   && INDEX_FILE="index.html"
     [[ -z "$CALLFUNC" ]]     && CALLFUNC="start_server"
+    [[ -z "$ENABLE_CGI" ]]   && ENABLE_CGI="false"
     "$CALLFUNC" "$@"
 }
 
@@ -88,6 +92,7 @@ start_server() {
     export API_KEY="$API_KEY"
     export CONTENT_TYPE="$CONTENT_TYPE"
     export INDEX_FILE="$INDEX_FILE"
+    export ENABLE_CGI="$ENABLE_CGI"
     exec   socat TCP-LISTEN:"$LISTEN_PORT",reuseaddr,fork EXEC:"$0"
 }
 
@@ -162,6 +167,34 @@ handle_request() {
     fi
 
     if [[ "$method" == "get" ]]; then
+        if [[ "$ENABLE_CGI" == "true" && "$path" == "/cgi-bin/"* && -x "$resource" ]]; then
+            log "info" "http_exec_cgi: $resource"
+            local cgi_env=()
+            for key in "${!hdr[@]}"; do
+                cgi_env_http="HTTP_$(echo "$key" | tr '[:lower:]-' '[:upper:]_')"
+                cgi_env+=("$cgi_env_http=${hdr[$key]}")
+            done
+            query_string="?"$(echo "$path" | cut -d"?" -f2)
+            log "info" "http_exec_cgi: query_string=$query_string"
+            cgi_env+=("PATH=$PATH")
+            cgi_env+=("CONTENT_LENGTH=$body_len")
+            cgi_env+=("CONTENT_TYPE=${hdr[content-type]}")
+            cgi_env+=("GATEWAY_INTERFACE=CGI/1.1")
+            cgi_env+=("PATH_INFO=$path")
+            cgi_env+=("QUERY_STRING=$query_string")
+            cgi_env+=("REMOTE_ADDR=$SOCAT_PEERADDR")
+            cgi_env+=("REMOTE_PORT=$SOCAT_PEERPORT")
+            cgi_env+=("REQUEST_METHOD=$method")
+            cgi_env+=("REQUEST_URI=$path")
+            cgi_env+=("SCRIPT_FILENAME=$resource")
+            cgi_env+=("SERVER_NAME=$HOSTNAME")
+            cgi_env+=("SERVER_PORT=$LISTEN_PORT")
+            cgi_env+=("SERVER_PROTOCOL=HTTP/1.1")
+            cgi_env+=("SERVER_SOFTWARE=shttpd/2.1")
+            exec env -i "${cgi_env[@]}" "$resource"
+            return
+        fi
+
         if [[ ! -f "$resource" ]]; then
             if [[ ! -f "$resource/$INDEX_FILE" ]]; then
                 error_resonse 404 "Not Found" "Resource not found: $resource"
