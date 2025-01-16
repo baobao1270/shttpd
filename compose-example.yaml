@@ -1,0 +1,16 @@
+services:
+  app:
+    build:
+      dockerfile: dockerfile
+    restart: unless-stopped
+    container_name: shttpd
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    ports:
+      - 3000:3000/tcp
+    volumes:
+      - ./www:/www
+    environment:
+      - INDEX_FILE=index.html

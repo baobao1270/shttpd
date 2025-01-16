@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# vim: set autoindent smartindent ft=sh ts=4 sts=4 sw=4 et:
+#
+# shttpd: Pure Shell HTTP Server - v2.0.0
+#
+#
+# Copyright (c) 2025 Joseph Chris <joseph%josephcz.xyz>.
+#
+# Redistribution and use in source and binary forms, with or without modification, are permitted provided that
+# the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the
+#    following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
+#    following disclaimer in the documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+# INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+# USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+#
+# USAGE
+#
+#   ./shttpd (no arguments)
+#
+#   Note: do not start the server when the current working directory is the same as the script directory to avoid
+#   unexpected overwriting server and remote code execution.
+#
+#
+# ENVIRONMENT VARIABLES
+#
+#   API_KEY       - API Key for modifying resources. If not set, random URL-safe base64 string will be generated.
+#   LISTEN_PORT   - Port to listen for incoming connections.
+#   CONTENT_TYPE  - Content-Type for ALL responses.
+#   INDEX_FILE    - Default file to serve when directory is requested.
+#
+#
+# CHANGELOG
+#   v2.0.0 - 2025-01-15
+#    - Rewritten with socat, use local variables, lint with shellcheck.
+#    - API_KEY is using URL-safe base64 string, instead of uuid.
+#   v1.0.0 - 2025-01-14
+#    - Initial release (using netcat-traditional). You can obtin a copy of initial version (which is not in VCS) at:
+#      https://www.v2ex.com/t/1105382
+#      https://linux.do/t/topic/365739
+#      https://www.nodeseek.com/post-245249-1
+# =============================================== end of file header ==================================================
+
+main() {
+    check_command "mv"
+    check_command "cp"
+    check_command "rm"
+    check_command "tr"
+    check_command "dd"
+    check_command "cut"
+    check_command "stat"
+    check_command "mkdir"
+    check_command "mktemp"
+    check_command "realpath"
+    check_command "socat"
+
+    [[ -z "$API_KEY" ]]      && API_KEY=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')
+    [[ -z "$LISTEN_PORT" ]]  && LISTEN_PORT=3000
+    [[ -z "$CONTENT_TYPE" ]] && CONTENT_TYPE="text/html"
+    [[ -z "$INDEX_FILE" ]]   && INDEX_FILE="index.html"
+    [[ -z "$CALLFUNC" ]]     && CALLFUNC="start_server"
+    "$CALLFUNC" "$@"
+}
+
+start_server() {
+    local file
+    file=$(basename "$0")
+    if [[ -f "$file" ]]; then
+        log "error" "DO NOT START SERVER WHEN CURRENT WORKING DIRECTORY IS SAME AS SCRIPT DIRECTORY"
+        log "error" "THIS MAY CAUSE UNEXPECTED OVERWRITING SERVER AND RCE"
+        log "error" "PLEASE MOVE TO ANOTHER DIRECTORY AND RESTART SERVER"
+        exit 1
+    fi
+
+    log "warn" "API Key: $API_KEY"
+    log "warn" "Server listen on http://0.0.0.0:$LISTEN_PORT"
+    export CALLFUNC="handle_request"
+    export API_KEY="$API_KEY"
+    export CONTENT_TYPE="$CONTENT_TYPE"
+    export INDEX_FILE="$INDEX_FILE"
+    exec   socat TCP-LISTEN:"$LISTEN_PORT",reuseaddr,fork EXEC:"$0"
+}
+
+log() {
+    local color="\e[0m"
+    local level="$1"
+    local message="$2"
+    if [[ "$level" == "info" ]]; then
+        color="\e[32m"
+    elif [[ "$level" == "warn" ]]; then
+        color="\e[33m"
+    elif [[ "$level" == "error" ]]; then
+        color="\e[31m"
+    fi
+    echo -ne "\e[1m${color}[${level}]\e[0m${color} ${message}\e[0m\n" >&2
+}
+
+check_command() {
+    if ! command -v "$1" &> /dev/null; then
+        log "error" "Command '$1' not found"
+        exit 1
+    fi
+}
+
+error_resonse() {
+    local status="$1"
+    local phrase="$2"
+    local message="$3"
+    if [[ -z "$message" ]]; then
+        message="HTTP Error $status $phrase"
+    fi
+    log "error" "http_err: status=$status phrase=$phrase message=$message"
+    echo -ne "HTTP/1.1 $status $phrase\r\n"
+    echo -ne "\r\n"
+    echo -ne "$message\r\n"
+}
+
+handle_request() {
+    log "warn" "Accept HTTP request from: $SOCAT_PEERADDR:$SOCAT_PEERPORT"
+
+    local req method path proto
+    read -r req
+	log "info" "http_recv_req: ${req}"
+	method=$( echo "$req" | cut -d" " -f1 | tr '[:upper:]' '[:lower:]')
+	path=$(   echo "$req" | cut -d" " -f2)
+	proto=$(  echo "$req" | cut -d" " -f3 | tr '[:upper:]' '[:lower:]')
+    log "info" "http_recv_req: method=${method} path=${path} proto=${proto}"
+
+    local -A hdr
+    while read -r hdr_line; do
+        hdr_line=$(echo "$hdr_line" | tr -d '\r')
+        [[ -z "$hdr_line" ]] && break
+        log "info" "http_recv_hdr: ${hdr_line}"
+        hdr_key=$( echo "$hdr_line" | cut -d":" -f1  | tr '[:upper:]' '[:lower:]')
+        hdr_val=$( echo "$hdr_line" | cut -d":" -f2- | cut -c2-)
+        hdr["$hdr_key"]="$hdr_val"
+    done
+    log "info" "http_recv_hdr: [done len=${#hdr[@]}]"
+
+    local body_len=0
+    if [[ -n "${hdr[content-length]}" ]]; then
+        body_len="${hdr[content-length]}"
+    fi
+    log "info" "http_recv_len: ${body_len}"
+
+    local resource
+    resource=$(echo "$path" | cut -d"?" -f1)
+    resource=$(realpath "$(pwd)/$resource")
+    if [[ "$resource" != "$(pwd)"* ]]; then
+        error_resonse 403 "Forbidden" "Possible directory traversal attack detected: $resource"
+        return
+    fi
+
+    if [[ "$method" == "get" ]]; then
+        if [[ ! -f "$resource" ]]; then
+            if [[ ! -f "$resource/$INDEX_FILE" ]]; then
+                error_resonse 404 "Not Found" "Resource not found: $resource"
+                return
+            else
+                resource="$resource/$INDEX_FILE"
+            fi
+        fi
+        local rsp_len
+        rsp_len=$(stat -c %s "$resource")
+
+        echo -ne "HTTP/1.1 200\r\n"
+        echo -ne "Content-Type: $CONTENT_TYPE\r\n"
+        echo -ne "Content-Length: $rsp_len\r\n"
+		echo -ne "\r\n"
+		cat  "$resource"
+
+        log "info" "http_send_len: $rsp_len"
+        log "info" "http_send_res: $resource"
+		return
+    fi
+
+    if [[ "$method" == "post" ]]; then
+        if [[ "${hdr[authorization]}" != "APIKey $API_KEY" ]]; then
+            error_resonse 401 "Unauthorized" "Invalid API Key"
+            log "warn" "authorization: ${hdr[authorization]}"
+            log "warn" "supposed:      APIKey $API_KEY"
+            return
+        fi
+
+        if [[ -z "$body_len" || "$body_len" -eq 0 ]]; then
+            error_resonse 411 "Length Required" "Content-Length header is required"
+            return
+        fi
+
+        local body_tmp
+        body_tmp=$(mktemp)
+        log "info" "http_recv_body: $body_tmp"
+        dd of="$body_tmp" bs=1 count="$body_len" status=none
+        if [[ ! -f "$body_tmp" ]]; then
+            log "error" "http_recv_err: failed to read request body"
+            error_resonse 500 "Internal Server Error" "Failed to read request body"
+            rm -vf "$body_tmp" >&2
+            return
+        fi
+
+        local body_fsize
+        body_fsize=$(stat -c %s "${body_tmp}")
+        log "info" "http_recv_body: [done len=$body_fsize]"
+        if [[ "$body_fsize" != "$body_len" ]]; then
+            log "warn" "http_recv_err: warning: body_fize($body_fsize) != body_len($body_len)"
+        fi
+        mv -v "$body_tmp" "$resource" >&2
+
+        error_resonse 201 "Created" "Resource created: $resource"
+        return
+    fi
+
+    error_resonse 405 "Method Not Allowed" "Method $method not allowed"
+    return
+}
+
+main "$@"
