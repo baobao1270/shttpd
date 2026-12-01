@@ -1,28 +1,10 @@
 #!/usr/bin/env bash
 # vim: set autoindent smartindent ft=sh ts=4 sts=4 sw=4 et:
 #
-# shttpd: Pure Shell HTTP Server - v2.1.0
+# shttpd: Pure Shell HTTP Server - v2.1.1
 #
-#
-# Copyright (c) 2025 Joseph Chris <joseph%josephcz.xyz>.
-#
-# Redistribution and use in source and binary forms, with or without modification, are permitted provided that
-# the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the
-#    following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
-#    following disclaimer in the documentation and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
-# INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-# USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-#
+# Copyright (c) 2026 Joseph Chris <me@josephcz.com>
+# SPDX-License-Identifier: MIT
 #
 # USAGE
 #
@@ -42,13 +24,15 @@
 #
 #
 # CHANGELOG
+#   v2.1.1 - 2026-12-01
+#    - Fix typo in error_response function name.
 #   v2.1.0 - 2025-01-16
 #    - Add CGI support. Enable CGI with ENABLE_CGI=true environment and place CGI scripts in /cgi-bin/ directory.
 #   v2.0.0 - 2025-01-15
 #    - Rewritten with socat, use local variables, lint with shellcheck.
 #    - API_KEY is using URL-safe base64 string, instead of uuid.
 #   v1.0.0 - 2025-01-14
-#    - Initial release (using netcat-traditional). You can obtin a copy of initial version (which is not in VCS) at:
+#    - Initial release (using netcat-traditional). You can obtain a copy of the initial version (which is not in VCS) at:
 #      https://www.v2ex.com/t/1105382
 #      https://linux.do/t/topic/365739
 #      https://www.nodeseek.com/post-245249-1
@@ -117,7 +101,7 @@ check_command() {
     fi
 }
 
-error_resonse() {
+error_response() {
     local status="$1"
     local phrase="$2"
     local message="$3"
@@ -162,7 +146,7 @@ handle_request() {
     resource=$(echo "$path" | cut -d"?" -f1)
     resource=$(realpath "$(pwd)/$resource")
     if [[ "$resource" != "$(pwd)"* ]]; then
-        error_resonse 403 "Forbidden" "Possible directory traversal attack detected: $resource"
+        error_response 403 "Forbidden" "Possible directory traversal attack detected: $resource"
         return
     fi
 
@@ -197,7 +181,7 @@ handle_request() {
 
         if [[ ! -f "$resource" ]]; then
             if [[ ! -f "$resource/$INDEX_FILE" ]]; then
-                error_resonse 404 "Not Found" "Resource not found: $resource"
+                error_response 404 "Not Found" "Resource not found: $resource"
                 return
             else
                 resource="$resource/$INDEX_FILE"
@@ -219,14 +203,14 @@ handle_request() {
 
     if [[ "$method" == "post" ]]; then
         if [[ "${hdr[authorization]}" != "APIKey $API_KEY" ]]; then
-            error_resonse 401 "Unauthorized" "Invalid API Key"
+            error_response 401 "Unauthorized" "Invalid API Key"
             log "warn" "authorization: ${hdr[authorization]}"
             log "warn" "supposed:      APIKey $API_KEY"
             return
         fi
 
         if [[ -z "$body_len" || "$body_len" -eq 0 ]]; then
-            error_resonse 411 "Length Required" "Content-Length header is required"
+            error_response 411 "Length Required" "Content-Length header is required"
             return
         fi
 
@@ -236,7 +220,7 @@ handle_request() {
         dd of="$body_tmp" bs=1 count="$body_len" status=none
         if [[ ! -f "$body_tmp" ]]; then
             log "error" "http_recv_err: failed to read request body"
-            error_resonse 500 "Internal Server Error" "Failed to read request body"
+            error_response 500 "Internal Server Error" "Failed to read request body"
             rm -vf "$body_tmp" >&2
             return
         fi
@@ -249,11 +233,11 @@ handle_request() {
         fi
         mv -v "$body_tmp" "$resource" >&2
 
-        error_resonse 201 "Created" "Resource created: $resource"
+        error_response 201 "Created" "Resource created: $resource"
         return
     fi
 
-    error_resonse 405 "Method Not Allowed" "Method $method not allowed"
+    error_response 405 "Method Not Allowed" "Method $method not allowed"
     return
 }
 

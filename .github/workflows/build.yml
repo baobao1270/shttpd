@@ -1,0 +1,131 @@
+name: Build
+
+on:
+  push:
+    branches: [main, dev, 'dev/*']
+    tags: ['**']
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish-image:
+    name: Publish container images
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: containers
+    permissions:
+      contents: read # Check out the source for the Docker build context.
+      packages: write # Push images to GitHub Container Registry.
+    env:
+      PLATFORMS: linux/amd64,linux/arm64,linux/386
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve image metadata
+        id: image
+        shell: bash
+        env:
+          FORGEJO_URL: ${{ secrets.FORGEJO_URL }}
+        run: |
+          forgejo_registry=${FORGEJO_URL#https://}
+          if [[ "$FORGEJO_URL" != "https://$forgejo_registry" || ! "$forgejo_registry" =~ ^[a-z0-9.-]+(:[0-9]+)?$ ]]; then
+            printf 'FORGEJO_URL must be an HTTPS registry URL without a path.\n' >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$forgejo_registry"
+
+          revision=$(git rev-parse HEAD)
+          short_sha=${revision:0:7}
+          version=$short_sha
+          ghcr_repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || "$GITHUB_REF_NAME" == v[0-9]* ]]; then
+              printf 'Tag must be a Docker tag without a v version prefix: %s\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            tag=$GITHUB_REF_NAME
+            version=$tag
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tag=latest
+          else
+            tag=$short_sha
+          fi
+
+          {
+            printf 'tag=%s\n' "$tag"
+            printf 'version=%s\n' "$version"
+            printf 'revision=%s\n' "$revision"
+            printf 'ghcr=ghcr.io/%s:%s\n' "$ghcr_repository" "$tag"
+            printf 'forgejo_registry=%s\n' "$forgejo_registry"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: josephcz
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Log in to Forgejo
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ steps.image.outputs.forgejo_registry }}
+          username: josephcz
+          password: ${{ secrets.FORGEJO_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish to Docker Hub and GitHub Container Registry
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          provenance: false
+          tags: |
+            docker.io/josephcz/shttpd:${{ steps.image.outputs.tag }}
+            ${{ steps.image.outputs.ghcr }}
+          build-args: |
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            IMAGE_VERSION=${{ steps.image.outputs.version }}
+            IMAGE_REVISION=${{ steps.image.outputs.revision }}
+
+      - name: Publish to Forgejo
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_CHECKS_ANNOTATIONS: 'false'
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          provenance: false
+          tags: ${{ steps.image.outputs.forgejo_registry }}/josephcz/shttpd:${{ steps.image.outputs.tag }}
+          build-args: |
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            IMAGE_VERSION=${{ steps.image.outputs.version }}
+            IMAGE_REVISION=${{ steps.image.outputs.revision }}
